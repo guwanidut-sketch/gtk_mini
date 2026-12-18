@@ -1,53 +1,87 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+} = require('@whiskeysockets/baileys');
 const pino = require('pino');
 
+const PHONE_NUMBER = '94778199719';
+
 async function startBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('session');
-    const sock = makeWASocket({
-        auth: state,
-        logger: pino({ level: 'info' }),
-        printQRInTerminal: false,
-        browser: ['GTK-MINI', 'Chrome', '1.0.0']
-    });
+  const { state, saveCreds } = await useMultiFileAuthState('session');
+  const { version } = await fetchLatestBaileysVersion();
 
-    sock.ev.on('creds.update', saveCreds);
+  const sock = makeWASocket({
+    version,
+    auth: state,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    browser: ['GTK-MINI', 'Chrome', '1.0.0'],
+  });
 
-    // Pairing Code - Number එක මාරු කරන්න එපා, මේක ඔයාගේ Number එක
-    if (!sock.authState.creds.registered) {
-        setTimeout(async () => {
-            try {
-                const code = await sock.requestPairingCode('94778199719');
-                console.log('====================');
-                console.log('PAIRING CODE: ' + code);
-                console.log('====================');
-            } catch (e) {
-                console.log('Pairing Error:', e.message);
-            }
-        }, 3000);
+  // Pairing code (only if not registered)
+  if (!sock.authState.creds.registered) {
+    setTimeout(async () => {
+      try {
+        const code = await sock.requestPairingCode(PHONE_NUMBER);
+        const formatted = code?.match(/.{1,4}/g)?.join('-') || code;
+        console.log(`PAIRING CODE: ${formatted}`);
+      } catch (err) {
+        console.log('Failed to get pairing code:', err.message);
+      }
+    }, 3000);
+  }
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect } = update;
+
+    if (connection === 'open') {
+      console.log('BOT CONNECTED');
     }
 
-    sock.ev.on('connection.update', (update) => {
-        const { connection, lastDisconnect } = update;
-        console.log('Connection:', connection);
-        if (connection === 'close') {
-            console.log('Closed, restarting...');
-            startBot();
-        } else if (connection === 'open') {
-            console.log('BOT CONNECTED! GTK MINI ONLINE ✅');
-        }
-    });
+    if (connection === 'close') {
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      const loggedOut = statusCode === DisconnectReason.loggedOut;
+      console.log('Connection closed. Code:', statusCode);
 
-    sock.ev.on('messages.upsert', async ({ messages }) => {
-        const msg = messages[0];
-        if (!msg.message) return;
-        const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
-        console.log('Message:', text);
-        if (text === '.alive') {
-            await sock.sendMessage(msg.key.remoteJid, { text: 'GTK MINI Online ✅' });
-        }
-        if (text === '.menu') {
-            await sock.sendMessage(msg.key.remoteJid, { text: 'GTK MINI MENU\n.alive\n.menu' });
-        }
-                    });
+      if (loggedOut) {
+        console.log('Logged out. Delete the "session" folder and restart to pair again.');
+      } else {
+        console.log('Restarting...');
+        startBot();
+      }
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (type !== 'notify') return;
+    const msg = messages[0];
+    if (!msg?.message || msg.key.fromMe) return;
+
+    const from = msg.key.remoteJid;
+    const text =
+      msg.message.conversation ||
+      msg.message.extendedTextMessage?.text ||
+      msg.message.imageMessage?.caption ||
+      '';
+    const cmd = text.trim().toLowerCase();
+
+    if (cmd === '.alive') {
+      await sock.sendMessage(from, { text: 'GTK MINI Online ✅' }, { quoted: msg });
+    }
+
+    if (cmd === '.menu') {
+      const menu =
+        `╭━━━ *GTK MINI* ━━━╮\n` +
+        `┃ .alive - Check bot status\n` +
+        `┃ .menu  - Show this menu\n` +
+        `╰━━━━━━━━━━━━━━━━╯`;
+      await sock.sendMessage(from, { text: menu }, { quoted: msg });
+    }
+  });
 }
+
 startBot();
